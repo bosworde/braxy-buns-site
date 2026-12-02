@@ -9,7 +9,7 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import type { Session } from '@supabase/supabase-js'
 import { plans, rewardLevels } from '../lib/member/model'
 import { auth, memberRequest, origin } from './client'
-import { LizardHunt, loadHuntProgress } from './LizardHunt'
+import { BuddyMove, LizardHunt, loadHuntProgress, scenes, type Mascot } from './LizardHunt'
 
 const tabs = ['Home', 'Clubs', 'Garage', 'Rewards', 'Hunt', 'Account'] as const
 type Tab = typeof tabs[number]
@@ -113,7 +113,11 @@ function message(error: unknown) {
 function WashClub() {
   const screenOpacity = useRef(new Animated.Value(1)).current
   const [reduceMotion, setReduceMotion] = useState(true)
-  const [caughtCount, setCaughtCount] = useState<number | null>(null)
+  const [hunt, setHunt] = useState<Awaited<ReturnType<typeof loadHuntProgress>> | null>(null)
+  const [huntEntry, setHuntEntry] = useState<Mascot | 'challenge'>()
+  const missing = scenes.find(scene => !hunt?.caught.includes(scene.mascot))
+  const huntLabel = missing ? `Track ${missing.mascot} in ${missing.place}` : 'Play the Champion Challenge'
+  function track() { navigate('Hunt'); setHuntEntry(missing?.mascot ?? 'challenge') }
   const [emailUpdates, setEmailUpdates] = useState(false)
   const [preferencesReady, setPreferencesReady] = useState(false)
   const [preferencesError, setPreferencesError] = useState('')
@@ -166,8 +170,8 @@ function WashClub() {
   useEffect(() => {
     let active = true
     if (tab === 'Home') {
-      void loadHuntProgress().then(progress => { if (active) setCaughtCount(progress.caught.length) })
-        .catch(() => { if (active) setCaughtCount(null) })
+      void loadHuntProgress().then(progress => { if (active) setHunt(progress) })
+        .catch(() => { if (active) setHunt(null) })
     }
     return () => { active = false }
   }, [tab])
@@ -234,6 +238,7 @@ function WashClub() {
   }, [userId, retry])
 
   function navigate(next: Tab) {
+    setHuntEntry(undefined)
     setError('')
     setTab(next)
   }
@@ -290,7 +295,23 @@ function WashClub() {
     finally { setBusy(false) }
   }
 
-  async function savePreferences() {
+  function preferenceControl() {
+    return <>
+                {preferencesReady && <>
+                  <View style={styles.consent}>
+                    <Text style={[styles.body, styles.flex]}>Email me opening updates</Text>
+                    <Switch accessibilityLabel="Email me opening updates" value={emailUpdates} disabled={preferencesBusy} onValueChange={value => void savePreferences(value)} />
+                  </View>
+                  {preferencesBusy && <ActivityIndicator accessibilityLabel="Saving preference" color={cyan} />}
+                </>}
+                {!preferencesReady && !preferencesError && <ActivityIndicator color={cyan} accessibilityLabel="Loading opening preferences" />}
+                {!!preferencesError && <><Text accessibilityRole="alert" style={styles.error}>{preferencesError}</Text>
+                  {!preferencesReady && <Button label="Retry opening preferences" secondary onPress={() => setPreferencesRetry(value => value + 1)} />}</>}
+                {!!preferencesNotice && <Text accessibilityLiveRegion="polite" style={styles.body}>{preferencesNotice}</Text>}
+              </>
+  }
+
+  async function savePreferences(value: boolean) {
     if (!auth || !userId || !preferencesReady || preferencesBusy) return
     setPreferencesBusy(true)
     setPreferencesError('')
@@ -298,7 +319,7 @@ function WashClub() {
     try {
       const { data } = await auth.getSession()
       if (data.session?.user.id !== userId) throw new Error('Sign in again to save your opening preferences.')
-      const saved = await memberRequest<{ emailUpdates: boolean }>('/api/account/preferences', data.session.access_token, 'POST', { emailUpdates })
+      const saved = await memberRequest<{ emailUpdates: boolean }>('/api/account/preferences', data.session.access_token, 'POST', { emailUpdates: value })
       if (activeUser.current !== userId) return
       setEmailUpdates(saved.emailUpdates)
       setPreferencesNotice(saved.emailUpdates ? 'You’re on the opening email update list. You can turn these off here anytime.' : 'Opening email updates are turned off.')
@@ -446,7 +467,7 @@ function WashClub() {
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Animated.View style={[styles.flex, { opacity: screenOpacity }]}>
         {tab === 'Hunt' ? (
-          <LizardHunt artwork={(mascot, peek) => <ClubArtwork club={mascot} size={peek ? 'peek' : 'hero'} />} />
+          <LizardHunt entry={huntEntry} artwork={(mascot, peek) => <ClubArtwork club={mascot} size={peek ? 'peek' : 'hero'} />} />
         ) : <ScrollView key={tab} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <View style={styles.masthead}>
             <View style={styles.logoFrame}>
@@ -480,8 +501,9 @@ function WashClub() {
                     </View>
                   </View>
                 )}
-                <Button label={profile ? (profile.vehicle_make && profile.vehicle_model ? 'Explore my lizard collection' : 'Add my vehicle') : userId ? 'Finish registration' : 'Join free'}
-                  onPress={() => { if (profile && profile.vehicle_make && profile.vehicle_model) navigate('Hunt'); else { setShowVehicle(Boolean(profile)); navigate('Garage') } }} />
+                {hunt?.buddy && <BuddyMove key={hunt.buddy} buddy={hunt.buddy} calm={reduceMotion || hunt.calm} artwork={<ClubArtwork club={hunt.buddy} size="hero" />} />}
+                <Button label={profile ? huntLabel : userId ? 'Finish registration' : 'Join free'}
+                  onPress={() => profile ? track() : navigate('Garage')} />
                 <Button label="Compare wash clubs" secondary onPress={() => navigate('Clubs')} />
               </LinearGradient>
             )}
@@ -490,28 +512,18 @@ function WashClub() {
                 <Ionicons name="game-controller-outline" size={22} color="#C7F36A" />
                 <Text accessibilityRole="header" style={[styles.cardTitle, styles.flex]}>Braxy’s Lizard Hunt</Text>
               </View>
-              {caughtCount !== null && <Text style={[styles.label, { color: '#C7F36A' }]}>{caughtCount === 3 ? 'Champion collection complete' : `${caughtCount} of 3 reptiles collected`}</Text>}
-              <Text style={styles.body}>Meet three colorful explorers. Find their hideouts, grow your collection, and become a Lizard Hunt Champion.</Text>
-              <Button label="Play Lizard Hunt" onPress={() => navigate('Hunt')} />
+              {hunt && <Text style={styles.body}>{hunt.caught.length} of 3 collected{hunt.buddy ? ` · Your buddy is ${hunt.buddy}` : ''}</Text>}
+              <Button label={profile ? 'Open my collection' : huntLabel} onPress={() => profile ? navigate('Hunt') : track()} />
             </Card>
             <Card>
               <View style={styles.withIcon}>
                 <Ionicons name="calendar-outline" size={22} color={cyan} />
                 <Text accessibilityRole="header" style={[styles.cardTitle, styles.flex]}>Opening updates</Text>
               </View>
-              <Text style={styles.body}>Follow our journey to your first fresh start.</Text>
-              {[
-                ['radio-button-on', 'Now · Development', 'Planning our first location and welcoming free pre-opening members.'],
-                ['ellipse-outline', 'Next · Building Braxy Buns', 'Site and construction updates will be shared when confirmed.'],
-                ['ellipse-outline', 'Coming · Opening day', 'Explore the wash, meet the team, and start your membership after opening.'],
-              ].map(([icon, title, detail], index) => (
-                <View key={title} style={styles.journeyStep}>
-                  <Ionicons name={icon as 'radio-button-on' | 'ellipse-outline'} size={22} color={index === 0 ? '#C7F36A' : '#8FA8B9'} />
-                  <View style={styles.flex}><Text style={styles.label}>{title}</Text><Text style={styles.body}>{detail}</Text></View>
-                </View>
-              ))}
-              <Button label={profile ? 'Choose opening email updates' : 'Register for opening updates'} secondary
-                onPress={() => navigate(profile ? 'Account' : 'Garage')} />
+              <Text style={styles.caption}>December 2, 2026</Text>
+              <Text style={styles.label}>The Braxy Buns iPhone app is in testing</Text>
+              <Text style={styles.body}>Our latest test release includes the reptile collection and sensory controls. Next up for the wash is site selection. We’ll share the location once confirmed.</Text>
+              {profile ? preferenceControl() : <Button label="Register for opening updates" secondary onPress={() => navigate('Garage')} />}
               <Button label="Visit braxybuns.com"  secondary onPress={() => {
                 void Linking.openURL(origin).catch(() => setError('Couldn’t open the Braxy Buns website.'))
               }} />
@@ -561,19 +573,7 @@ function WashClub() {
             <Card>
               <Text accessibilityRole="header" style={styles.cardTitle}>Opening email updates</Text>
               <Text style={styles.body}>Choose emails about opening announcements and construction milestones. You can change this preference anytime.</Text>
-              {profile ? <>
-                {preferencesReady && <>
-                  <View style={styles.consent}>
-                    <Text style={[styles.body, styles.flex]}>Email me opening updates</Text>
-                    <Switch accessibilityLabel="Email me opening updates" value={emailUpdates} disabled={preferencesBusy} onValueChange={value => { setEmailUpdates(value); setPreferencesNotice('') }} />
-                  </View>
-                  <Button label={preferencesBusy ? 'Saving preference…' : 'Save email preference'} disabled={preferencesBusy} onPress={() => void savePreferences()} />
-                </>}
-                {!preferencesReady && !preferencesError && <ActivityIndicator color={cyan} accessibilityLabel="Loading opening preferences" />}
-                {!!preferencesError && <><Text accessibilityRole="alert" style={styles.error}>{preferencesError}</Text>
-                  {!preferencesReady && <Button label="Retry opening preferences" secondary onPress={() => setPreferencesRetry(value => value + 1)} />}</>}
-                {!!preferencesNotice && <Text accessibilityLiveRegion="polite" style={styles.body}>{preferencesNotice}</Text>}
-              </> : <Button label="Finish free registration" onPress={() => navigate('Garage')} />}
+              {profile ? preferenceControl() : <Button label="Finish free registration" onPress={() => navigate('Garage')} />}
             </Card>
             {!session && <Button label="Sign in" onPress={() => navigate('Garage')} />}
             <Card>
