@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
+  AccessibilityInfo, ActivityIndicator, Alert, Animated, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable,
   ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
@@ -9,12 +9,13 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import type { Session } from '@supabase/supabase-js'
 import { plans, rewardLevels } from '../lib/member/model'
 import { auth, memberRequest, origin } from './client'
+import { LizardHunt, loadHuntProgress } from './LizardHunt'
 
-const tabs = ['Home', 'Clubs', 'Garage', 'Rewards', 'Account'] as const
+const tabs = ['Home', 'Clubs', 'Garage', 'Rewards', 'Hunt', 'Account'] as const
 type Tab = typeof tabs[number]
 const tabIcons = {
   Home: 'home-outline', Clubs: 'sparkles-outline', Garage: 'car-outline',
-  Rewards: 'gift-outline', Account: 'person-circle-outline',
+  Rewards: 'gift-outline', Hunt: 'game-controller-outline', Account: 'person-circle-outline',
 } as const
 const brand = ['#E40303', '#FF8C00', '#FFED00', '#008026', '#004DFF', '#750787'] as const
 const brandStops = [0, 0.18, 0.34, 0.50, 0.68, 1] as const
@@ -63,10 +64,10 @@ function BrandGradient({ children }: { children?: ReactNode }) {
   )
 }
 
-function ClubArtwork({ club, size = 'card' }: { club: Club; size?: 'card' | 'hero' | 'compact' }) {
+function ClubArtwork({ club, size = 'card' }: { club: Club; size?: 'card' | 'hero' | 'compact' | 'peek' }) {
   const art = clubArt[club]
-  const width = { card: 244, hero: 198, compact: 110 }[size]
-  const height = { card: 188, hero: 150, compact: 84 }[size]
+  const width = { card: 244, hero: 198, compact: 110, peek: 72 }[size]
+  const height = { card: 188, hero: 150, compact: 84, peek: 54 }[size]
   const scale = width / art.width
   // Center the visible mascot within the original transparent website artwork.
   return (
@@ -110,6 +111,15 @@ function message(error: unknown) {
 }
 
 function WashClub() {
+  const screenOpacity = useRef(new Animated.Value(1)).current
+  const [reduceMotion, setReduceMotion] = useState(true)
+  const [caughtCount, setCaughtCount] = useState<number | null>(null)
+  const [emailUpdates, setEmailUpdates] = useState(false)
+  const [preferencesReady, setPreferencesReady] = useState(false)
+  const [preferencesError, setPreferencesError] = useState('')
+  const [preferencesNotice, setPreferencesNotice] = useState('')
+  const [preferencesBusy, setPreferencesBusy] = useState(false)
+  const [preferencesRetry, setPreferencesRetry] = useState(0)
   const [tab, setTab] = useState<Tab>('Home')
   const [session, setSession] = useState<Session | null>(null)
   const [initializing, setInitializing] = useState(Boolean(auth))
@@ -131,10 +141,53 @@ function WashClub() {
   const [error, setError] = useState('')
   const [confirmation, setConfirmation] = useState<{ name: string; club: Club; isNew: boolean } | null>(null)
   const userId = session?.user.id
+  const activeUser = useRef(userId)
+  activeUser.current = userId
   const token = session?.access_token
   const address = email.trim().toLowerCase()
   const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)
   const validCode = /^\d{6,}$/.test(code)
+
+  useEffect(() => {
+    let active = true
+    void AccessibilityInfo.isReduceMotionEnabled().then(value => { if (active) setReduceMotion(value) }).catch(() => {})
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion)
+    return () => { active = false; subscription.remove() }
+  }, [])
+
+  useEffect(() => {
+    if (reduceMotion) { screenOpacity.setValue(1); return }
+    screenOpacity.setValue(0)
+    const animation = Animated.timing(screenOpacity, { toValue: 1, duration: 180, useNativeDriver: true })
+    animation.start()
+    return () => animation.stop()
+  }, [tab, reduceMotion, screenOpacity])
+
+  useEffect(() => {
+    let active = true
+    if (tab === 'Home') {
+      void loadHuntProgress().then(progress => { if (active) setCaughtCount(progress.caught.length) })
+        .catch(() => { if (active) setCaughtCount(null) })
+    }
+    return () => { active = false }
+  }, [tab])
+
+  useEffect(() => {
+    let active = true
+    setPreferencesBusy(false)
+    setPreferencesReady(false)
+    setPreferencesError('')
+    setPreferencesNotice('')
+    setEmailUpdates(false)
+    if (!userId || !auth) return
+    void auth.getSession().then(({ data }) => {
+      if (data.session?.user.id !== userId) throw new Error('Sign in again to load your opening preferences.')
+      return memberRequest<{ emailUpdates: boolean }>('/api/account/preferences', data.session.access_token)
+    }).then(data => {
+      if (active) { setEmailUpdates(data.emailUpdates); setPreferencesReady(true) }
+    }).catch(error => { if (active) setPreferencesError(message(error)) })
+    return () => { active = false }
+  }, [userId, preferencesRetry])
 
   useEffect(() => {
     if (!auth) return
@@ -230,10 +283,28 @@ function WashClub() {
       setConfirmation({ name: next.first_name.trim(), club: next.preferred_plan, isNew: !profile })
       setDraft(next)
       setProfile(next)
+      setPreferencesRetry(value => value + 1)
       setChosen(null)
       setAcknowledged(false)
     } catch (error) { setError(message(error)) }
     finally { setBusy(false) }
+  }
+
+  async function savePreferences() {
+    if (!auth || !userId || !preferencesReady || preferencesBusy) return
+    setPreferencesBusy(true)
+    setPreferencesError('')
+    setPreferencesNotice('')
+    try {
+      const { data } = await auth.getSession()
+      if (data.session?.user.id !== userId) throw new Error('Sign in again to save your opening preferences.')
+      const saved = await memberRequest<{ emailUpdates: boolean }>('/api/account/preferences', data.session.access_token, 'POST', { emailUpdates })
+      if (activeUser.current !== userId) return
+      setEmailUpdates(saved.emailUpdates)
+      setPreferencesNotice(saved.emailUpdates ? 'You’re on the opening email update list. You can turn these off here anytime.' : 'Opening email updates are turned off.')
+      AccessibilityInfo.announceForAccessibility('Opening preference saved.')
+    } catch (error) { if (activeUser.current === userId) setPreferencesError(message(error)) }
+    finally { if (activeUser.current === userId) setPreferencesBusy(false) }
   }
 
   function resetProfile() {
@@ -373,7 +444,10 @@ function WashClub() {
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView key={tab} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+        <Animated.View style={[styles.flex, { opacity: screenOpacity }]}>
+        {tab === 'Hunt' ? (
+          <LizardHunt artwork={(mascot, peek) => <ClubArtwork club={mascot} size={peek ? 'peek' : 'hero'} />} />
+        ) : <ScrollView key={tab} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <View style={styles.masthead}>
             <View style={styles.logoFrame}>
               <Image source={require('./assets/logo.png')} style={styles.logo} resizeMode="stretch"
@@ -406,17 +480,39 @@ function WashClub() {
                     </View>
                   </View>
                 )}
-                <Button label={profile ? 'View my garage' : userId ? 'Finish registration' : 'Join free'} onPress={() => navigate('Garage')} />
+                <Button label={profile ? (profile.vehicle_make && profile.vehicle_model ? 'Explore my lizard collection' : 'Add my vehicle') : userId ? 'Finish registration' : 'Join free'}
+                  onPress={() => { if (profile && profile.vehicle_make && profile.vehicle_model) navigate('Hunt'); else { setShowVehicle(Boolean(profile)); navigate('Garage') } }} />
                 <Button label="Compare wash clubs" secondary onPress={() => navigate('Clubs')} />
               </LinearGradient>
             )}
             <Card>
               <View style={styles.withIcon}>
+                <Ionicons name="game-controller-outline" size={22} color="#C7F36A" />
+                <Text accessibilityRole="header" style={[styles.cardTitle, styles.flex]}>Braxy’s Lizard Hunt</Text>
+              </View>
+              {caughtCount !== null && <Text style={[styles.label, { color: '#C7F36A' }]}>{caughtCount === 3 ? 'Champion collection complete' : `${caughtCount} of 3 reptiles collected`}</Text>}
+              <Text style={styles.body}>Meet three colorful explorers. Find their hideouts, grow your collection, and become a Lizard Hunt Champion.</Text>
+              <Button label="Play Lizard Hunt" onPress={() => navigate('Hunt')} />
+            </Card>
+            <Card>
+              <View style={styles.withIcon}>
                 <Ionicons name="calendar-outline" size={22} color={cyan} />
                 <Text accessibilityRole="header" style={[styles.cardTitle, styles.flex]}>Opening updates</Text>
               </View>
-              <Text style={styles.body}>We’re preparing to open. Visit Braxy Buns online for announcements. Wash access starts after opening and separate paid enrollment.</Text>
-              <Button label="Visit braxybuns.com" secondary onPress={() => {
+              <Text style={styles.body}>Follow our journey to your first fresh start.</Text>
+              {[
+                ['radio-button-on', 'Now · Development', 'Planning our first location and welcoming free pre-opening members.'],
+                ['ellipse-outline', 'Next · Building Braxy Buns', 'Site and construction updates will be shared when confirmed.'],
+                ['ellipse-outline', 'Coming · Opening day', 'Explore the wash, meet the team, and start your membership after opening.'],
+              ].map(([icon, title, detail], index) => (
+                <View key={title} style={styles.journeyStep}>
+                  <Ionicons name={icon as 'radio-button-on' | 'ellipse-outline'} size={22} color={index === 0 ? '#C7F36A' : '#8FA8B9'} />
+                  <View style={styles.flex}><Text style={styles.label}>{title}</Text><Text style={styles.body}>{detail}</Text></View>
+                </View>
+              ))}
+              <Button label={profile ? 'Choose opening email updates' : 'Register for opening updates'} secondary
+                onPress={() => navigate(profile ? 'Account' : 'Garage')} />
+              <Button label="Visit braxybuns.com"  secondary onPress={() => {
                 void Linking.openURL(origin).catch(() => setError('Couldn’t open the Braxy Buns website.'))
               }} />
             </Card>
@@ -462,19 +558,42 @@ function WashClub() {
           </>}
           {tab === 'Account' && <>
             <Heading title="Account" subtitle={session?.user.email || 'Manage your Braxy Buns account.'} />
+            <Card>
+              <Text accessibilityRole="header" style={styles.cardTitle}>Opening email updates</Text>
+              <Text style={styles.body}>Choose emails about opening announcements and construction milestones. You can change this preference anytime.</Text>
+              {profile ? <>
+                {preferencesReady && <>
+                  <View style={styles.consent}>
+                    <Text style={[styles.body, styles.flex]}>Email me opening updates</Text>
+                    <Switch accessibilityLabel="Email me opening updates" value={emailUpdates} disabled={preferencesBusy} onValueChange={value => { setEmailUpdates(value); setPreferencesNotice('') }} />
+                  </View>
+                  <Button label={preferencesBusy ? 'Saving preference…' : 'Save email preference'} disabled={preferencesBusy} onPress={() => void savePreferences()} />
+                </>}
+                {!preferencesReady && !preferencesError && <ActivityIndicator color={cyan} accessibilityLabel="Loading opening preferences" />}
+                {!!preferencesError && <><Text accessibilityRole="alert" style={styles.error}>{preferencesError}</Text>
+                  {!preferencesReady && <Button label="Retry opening preferences" secondary onPress={() => setPreferencesRetry(value => value + 1)} />}</>}
+                {!!preferencesNotice && <Text accessibilityLiveRegion="polite" style={styles.body}>{preferencesNotice}</Text>}
+              </> : <Button label="Finish free registration" onPress={() => navigate('Garage')} />}
+            </Card>
             {!session && <Button label="Sign in" onPress={() => navigate('Garage')} />}
-            <Button label="Privacy notice" secondary onPress={() => void Linking.openURL(origin + '/privacy')} />
-            <Button label="Get support" secondary onPress={() => void Linking.openURL(origin + '/contact')} />
+            <Card>
+              <Text accessibilityRole="header" style={styles.cardTitle}>Play your way</Text>
+              <Text style={styles.body}>Choose catch sounds, vibration, reduced motion, and untimed play in your collection. Sounds and vibration start off. Your choices and catches are saved on this device.</Text>
+              <Button label="Collection & play settings" secondary onPress={() => navigate('Hunt')} />
+            </Card>
+            <Button label="Privacy notice" secondary onPress={() => void Linking.openURL(origin + '/privacy').catch(() => setError('Couldn’t open the privacy notice. Please try again.'))} />
+            <Button label="Get support" secondary onPress={() => void Linking.openURL(origin + '/contact').catch(() => setError('Couldn’t open support. Please try again.'))} />
             {session && <>
-              <Button label="Sign out" secondary disabled={busy} onPress={() => void endSession(false)} />
-              <Button label="Delete account" secondary disabled={busy} onPress={() => Alert.alert(
+              <Button label="Sign out" secondary disabled={busy || preferencesBusy} onPress={() => void endSession(false)} />
+              <Button label="Delete account" secondary disabled={busy || preferencesBusy} onPress={() => Alert.alert(
                 'Delete your account?',
                 'This permanently removes your sign-in account and saved pre-opening profile.',
                 [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete account', style: 'destructive', onPress: () => void endSession(true) }],
               )} />
             </>}
           </>}
-        </ScrollView>
+        </ScrollView>}
+        </Animated.View>
         <View accessibilityRole="tablist" style={styles.tabs}>
           {tabs.map(item => (
             <Pressable key={item} accessibilityRole="tab" accessibilityLabel={item} accessibilityState={{ selected: tab === item }}
@@ -514,6 +633,7 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  journeyStep: { flexDirection: 'row', gap: 14, paddingVertical: 10, alignItems: 'flex-start' },
   safe: { flex: 1, backgroundColor: '#061426' },
   flex: { flex: 1 },
   content: { padding: 20, paddingTop: 8, paddingBottom: 24, gap: 16, width: '100%', maxWidth: 640, alignSelf: 'center' },
@@ -552,7 +672,7 @@ const styles = StyleSheet.create({
   error: { backgroundColor: '#3a2435', padding: 13, borderRadius: 10, color: '#ffd5e8', fontSize: 16 },
   tabs: { flexDirection: 'row', gap: 3, padding: 6, borderTopWidth: 1, borderColor: '#294258' },
   tab: { flex: 1, minHeight: 54, gap: 3, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: 'transparent' },
-  tabText: { fontSize: 12, color: '#bfd3e1', fontWeight: '700', textAlign: 'center' },
+  tabText: { fontSize: 11, color: '#bfd3e1', fontWeight: '700', textAlign: 'center' },
   activeText: { color: '#fff' },
   overlay: { flex: 1, backgroundColor: '#000c' },
   modalBody: { flexGrow: 1, justifyContent: 'center', padding: 25 },

@@ -93,3 +93,98 @@ test('account deletion requires verified ownership and protects staff and linked
   assert.equal((await remove()).status, 200);
   assert.deepEqual(calls, [['revoke', 'demo-token', 'global'], ['delete', 'verified-user']]);
 });
+
+test('opening email preference requires verified ownership, explicit consent, and a saved profile', async () => {
+  let denied = true;
+  let row = { opening_updates: false };
+  let dbError = false;
+  let saved;
+  let owner;
+  const query = {
+    eq: (column, id) => {
+      assert.equal(column, 'auth_user_id');
+      owner = id;
+      return query;
+    },
+    select: () => query,
+    maybeSingle: async () => ({ data: row, error: dbError ? {} : null }),
+    update: changes => { saved = changes; return query; },
+  };
+  const route = load('app/api/account/preferences/route.ts', {
+    'next/server': { NextResponse: { json: (body, options) => ({ body, status: options.status || 200 }) } },
+    '@/lib/member/server': {
+      MemberError,
+      authenticatedUser: async () => {
+        if (denied) throw new MemberError('Unauthorized', 401);
+        return { db: { from: name => {
+          assert.equal(name, 'braxy_preopening_profiles');
+          return query;
+        } }, user: { id: 'verified-user' } };
+      },
+    },
+  });
+  assert.equal((await route.GET(request({}))).status, 401);
+  assert.equal((await route.POST(request({ emailUpdates: true }))).status, 401);
+  assert.equal(saved, undefined);
+  denied = false;
+  for (const emailUpdates of [undefined, 'true', 1, null]) {
+    assert.equal((await route.POST(request({ emailUpdates }))).status, 400);
+  }
+  assert.equal(saved, undefined);
+  const current = await route.GET(request({ auth_user_id: 'victim' }));
+  assert.equal(current.body.emailUpdates, false);
+  assert.equal(owner, 'verified-user');
+  for (const emailUpdates of [true, false]) {
+    row = { opening_updates: emailUpdates };
+    const result = await route.POST(request({ emailUpdates, auth_user_id: 'victim', rewards_points: 500 }));
+    assert.equal(result.status, 200);
+    assert.equal(result.body.emailUpdates, emailUpdates);
+    assert.equal(owner, 'verified-user');
+    assert.equal(saved.opening_updates, emailUpdates);
+    assert.ok(Number.isFinite(Date.parse(saved.opening_updates_changed_at)));
+    assert.deepEqual(Object.keys(saved).sort(), ['opening_updates', 'opening_updates_changed_at']);
+  }
+  row = null;
+  assert.equal((await route.POST(request({ emailUpdates: true }))).status, 409);
+  dbError = true;
+  assert.equal((await route.GET(request({}))).status, 503);
+  assert.equal((await route.POST(request({ emailUpdates: true }))).status, 503);
+});
+
+test('older profile saves leave opening email preferences untouched', async () => {
+  const s = setup();
+  await s.route.POST(request({ ...details, opening_updates: true, opening_updates_changed_at: 'fake' }));
+  assert.equal(s.saved.opening_updates, undefined);
+  assert.equal(s.saved.opening_updates_changed_at, undefined);
+});
+
+test('opening preferences default off and survive legacy profile updates in PostgreSQL', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role anon;
+      create role authenticated;
+      create role service_role bypassrls;
+      create schema auth;
+      create table auth.users(id uuid primary key);
+      insert into auth.users values ('00000000-0000-0000-0000-000000000001');
+    `);
+    await db.exec(fs.readFileSync('supabase/migrations/20261104224000_preopening_profiles.sql', 'utf8'));
+    await db.exec(fs.readFileSync('supabase/migrations/20261202181953_opening_update_preferences.sql', 'utf8'));
+    await db.exec(`insert into public.braxy_preopening_profiles
+      (auth_user_id,email,first_name,last_name,preferred_plan)
+      values ('00000000-0000-0000-0000-000000000001','test@example.com','Test','Member','Gecko')`);
+    const read = async () => (await db.query('select opening_updates, opening_updates_changed_at from braxy_preopening_profiles')).rows[0];
+    assert.equal((await read()).opening_updates, false);
+    assert.equal((await read()).opening_updates_changed_at, null);
+    await db.exec('update braxy_preopening_profiles set opening_updates = true, opening_updates_changed_at = now()');
+    await db.exec("update braxy_preopening_profiles set preferred_plan = 'Dragon'");
+    assert.equal((await read()).opening_updates, true);
+    await db.exec('set role authenticated');
+    await assert.rejects(db.query('select * from braxy_preopening_profiles'), /permission denied/);
+    await db.exec('reset role');
+    await db.exec('delete from auth.users');
+    assert.equal((await db.query('select count(*)::int as count from braxy_preopening_profiles')).rows[0].count, 0);
+  } finally { await db.close(); }
+});

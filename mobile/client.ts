@@ -18,13 +18,23 @@ export const auth = url && key ? createClient(url, key, {
   },
 }).auth : null
 
-export async function memberRequest<T>(path: '/api/preopening' | '/api/account/delete', token: string, method = 'GET', body?: unknown): Promise<T> {
-  const response = await fetch(origin + path, {
-    method,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data = await response.json().catch(() => null)
-  if (!response.ok || !data) throw new Error(data?.error || 'Braxy Buns is temporarily unavailable. Please try again.')
-  return data
+export async function memberRequest<T>(path: '/api/preopening' | '/api/account/delete' | '/api/account/preferences', token: string, method = 'GET', body?: unknown): Promise<T> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 20000)
+  try {
+    const response = await fetch(origin + path, {
+      signal: controller.signal,
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok || !data) throw new Error(data?.error || 'Braxy Buns is temporarily unavailable. Please try again.')
+    return data
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('The connection took too long. Check your internet connection and try again.')
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
 }
