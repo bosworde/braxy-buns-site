@@ -6,34 +6,38 @@ import { useAudioPlayer } from 'expo-audio'
 import * as SecureStore from 'expo-secure-store'
 
 type Icon = keyof typeof Ionicons.glyphMap
-const scenes = [
+export const scenes = [
   {
-    mascot: 'Gecko',
+    mascot: 'Gecko', move: 'Fern Flip', particle: 'leaf',
+    lift: [0, -35, -8, -18, 0], drift: [0, -14, 6, 2, 0], tilt: [0, -75, -235, -330, -360],
     personality: 'The curious explorer',
     story: 'Quick feet and a curious spirit. Gecko finds adventure in every leaf.',
     place: 'Fern Garden', accent: '#C7F36A', sky: '#23513E', ground: '#0B292C',
     spots: [['Fern', 'leaf'], ['Log', 'remove-circle'], ['Mossy rock', 'ellipse']],
   },
   {
-    mascot: 'Iguana',
+    mascot: 'Iguana', move: 'Bubble Surf', particle: 'water',
+    lift: [0, -10, -18, -7, 0], drift: [0, -26, 24, -8, 0], tilt: [0, -15, 18, -6, 0],
     personality: 'The bubble-loving buddy',
     story: 'A calm companion with a splash of mischief. Iguana loves the lagoon.',
     place: 'Bubble Lagoon', accent: '#7DDCFF', sky: '#164D72', ground: '#0B253F',
     spots: [['Reeds', 'leaf'], ['Shell', 'water'], ['Bubbles', 'ellipse']],
   },
   {
-    mascot: 'Dragon',
+    mascot: 'Dragon', move: 'Ember Flight', particle: 'flame',
+    lift: [0, 8, -38, -20, 0], drift: [0, -5, 12, 7, 0], tilt: [0, -10, 14, 6, 0],
     personality: 'The sunset champion',
     story: 'Bold, bright, and always cheering for the team. Dragon guards the sunset caves.',
     place: 'Sunset Caves', accent: '#FFD27B', sky: '#64392C', ground: '#301C36',
     spots: [['Crystal', 'diamond'], ['Boulder', 'ellipse'], ['Cave', 'moon']],
   },
 ] as const satisfies readonly {
+  move: string; particle: Icon; lift: readonly number[]; drift: readonly number[]; tilt: readonly number[];
   personality: string; story: string; mascot: string; place: string; accent: string; sky: string; ground: string;
   spots: readonly (readonly [string, Icon])[];
 }[]
-type Mascot = typeof scenes[number]['mascot']
-type Progress = { caught: Mascot[]; sound: boolean; vibration: boolean; calm: boolean; relaxed: boolean }
+export type Mascot = typeof scenes[number]['mascot']
+type Progress = { buddy?: Mascot; champion?: boolean; caught: Mascot[]; sound: boolean; vibration: boolean; calm: boolean; relaxed: boolean }
 type Round = { index: number; hidingSpot: number; deadline: number | null; pausedAt?: number; phase: 'search' | 'caught' | 'won' | 'expired' }
 
 const saveKey = 'braxy-lizard-hunt.v1'
@@ -47,6 +51,8 @@ export async function loadHuntProgress(): Promise<Progress> {
   if (!raw) return initial
   const saved = JSON.parse(raw) as Partial<Progress> | null
   return {
+    buddy: saved?.buddy && mascots.includes(saved.buddy) && saved.caught?.includes(saved.buddy) ? saved.buddy : undefined,
+    champion: saved?.champion ?? (saved?.caught?.length === 3),
     caught: Array.isArray(saved?.caught) ? mascots.filter(mascot => saved.caught?.includes(mascot)) : [],
     sound: saved?.sound === true, vibration: saved?.vibration === true,
     calm: saved?.calm === true, relaxed: saved?.relaxed === true,
@@ -62,9 +68,11 @@ function Action({ label, onPress, secondary = false }: { label: string; onPress:
   )
 }
 
-function Celebration({ accent, calm, finale, children }: {
-  accent: string; calm: boolean; finale: boolean; children: ReactNode
+function Celebration({ scene, calm, finale, children }: {
+  scene: typeof scenes[number]; calm: boolean; finale: boolean; children: ReactNode
 }) {
+  const { accent } = scene
+  const beats = [0, 0.25, 0.5, 0.75, 1]
   const burst = useRef(new Animated.Value(1)).current
   const mascot = useRef(new Animated.Value(1)).current
   useEffect(() => {
@@ -76,7 +84,7 @@ function Celebration({ accent, calm, finale, children }: {
     burst.setValue(0)
     mascot.setValue(0.65)
     const animation = Animated.parallel([
-      Animated.timing(burst, { toValue: 1, duration: finale ? 920 : 650, useNativeDriver: true }),
+      Animated.timing(burst, { toValue: 1, duration: finale ? 1100 : 900, useNativeDriver: true }),
       Animated.spring(mascot, { toValue: 1, damping: 9, stiffness: 155, useNativeDriver: true }),
     ])
     animation.start()
@@ -104,22 +112,37 @@ function Celebration({ accent, calm, finale, children }: {
               { translateY: burst.interpolate({ inputRange: [0, 1], outputRange: [y * 0.24, y] }) },
             ],
           }]}>
-            <Ionicons name={index % 3 === 0 ? 'star' : 'sparkles'} size={index % 2 ? 13 : 21}
+            <Ionicons name={index % 3 === 0 ? 'sparkles' : scene.particle} size={index % 2 ? 13 : 21}
               color={index % 3 === 1 ? '#FFF1BA' : accent} />
           </Animated.View>
         )
       })}
-      <Animated.View style={{ transform: [{ scale: mascot }] }}>{children}</Animated.View>
+      <Animated.View style={{ transform: [
+        { translateX: burst.interpolate({ inputRange: beats, outputRange: [...scene.drift] }) },
+        { translateY: burst.interpolate({ inputRange: beats, outputRange: [...scene.lift] }) },
+        { rotate: burst.interpolate({ inputRange: beats, outputRange: scene.tilt.map(angle => angle + 'deg') }) },
+        { scale: mascot },
+      ] }}>{children}</Animated.View>
     </View>
   )
 }
 
-export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boolean) => ReactNode }) {
+export function BuddyMove({ buddy, calm, artwork }: { buddy: Mascot; calm: boolean; artwork: ReactNode }) {
+  const scene = scenes.find(item => item.mascot === buddy)!
+  const [play, setPlay] = useState(0)
+  return <View>
+    {play > 0 ? <Celebration key={play} scene={scene} calm={calm} finale={false}>{artwork}</Celebration> : artwork}
+    <Action label={play ? `Replay ${scene.move}` : `Show ${buddy}’s ${scene.move}`} secondary onPress={() => setPlay(value => value + 1)} />
+  </View>
+}
+
+export function LizardHunt({ artwork, entry }: { entry?: Mascot | 'challenge'; artwork: (mascot: Mascot, peek?: boolean) => ReactNode }) {
   const [progress, setProgress] = useState<Progress>(initial)
   const [ready, setReady] = useState(false)
   const [storageMessage, setStorageMessage] = useState('')
   const [systemCalm, setSystemCalm] = useState(true)
   const [round, setRound] = useState<Round | null>(null)
+  const [single, setSingle] = useState(false)
   const [seconds, setSeconds] = useState(60)
   const [selected, setSelected] = useState<Mascot | null>(null)
   const [hint, setHint] = useState('')
@@ -138,7 +161,10 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
   useEffect(() => {
     let active = true
     void loadHuntProgress().then(saved => {
-      if (active) setProgress(saved)
+      if (active) {
+        setProgress(saved)
+        if (entry) begin(entry, saved.relaxed)
+      }
     }).catch(() => {
       if (active) setStorageMessage('Saved progress couldn’t be loaded. You can still play.')
     }).finally(() => { if (active) setReady(true) })
@@ -193,12 +219,16 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
     })
   }
 
-  function start() {
+  function begin(target: Mascot | 'challenge', relaxed: boolean) {
+    const index = target === 'challenge' ? 0 : mascots.indexOf(target)
+    setSingle(target !== 'challenge')
     lock.current = false
     setSeconds(60)
     setHint('')
-    setRound({ index: 0, hidingSpot: Math.floor(Math.random() * 3), deadline: progress.relaxed ? null : Date.now() + 60000, phase: 'search' })
+    setRound({ index, hidingSpot: Math.floor(Math.random() * 3), deadline: relaxed ? null : Date.now() + 60000, phase: 'search' })
   }
+
+  function start() { begin('challenge', progress.relaxed) }
 
   function find(spot: number) {
     if (!round || round.phase !== 'search' || lock.current) return
@@ -214,9 +244,11 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
     }
     lock.current = true
     setHint('')
-    if (!progress.caught.includes(scene.mascot)) update({ ...progress, caught: [...progress.caught, scene.mascot] })
+    const won = !single && round.index === scenes.length - 1
+    update({ ...progress, champion: progress.champion || won,
+      caught: progress.caught.includes(scene.mascot) ? progress.caught : [...progress.caught, scene.mascot] })
     if (round.deadline) setSeconds(Math.ceil((round.deadline - now) / 1000))
-    setRound({ ...round, pausedAt: now, phase: round.index === scenes.length - 1 ? 'won' : 'caught' })
+    setRound({ ...round, pausedAt: now, phase: won ? 'won' : 'caught' })
     if (progress.sound) {
       const player = { Gecko: geckoAudio, Iguana: iguanaAudio, Dragon: dragonAudio }[scene.mascot]
       void player.seekTo(0).then(() => player.play()).catch(() => {})
@@ -256,9 +288,9 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
         {!round && <>
 
           <Text accessibilityRole="header" style={styles.heading}>Your reptile collection</Text>
-          {ready && <Action label={progress.relaxed ? 'Start untimed hunt' : 'Start 60-second hunt'} onPress={start} />}
+          {ready && <Action label={progress.relaxed ? 'Champion Challenge · untimed' : 'Champion Challenge · 60 seconds'} onPress={start} />}
           <Text style={styles.copy}>Three friends. Three hideouts. One adventure. Tap a card to meet your next explorer.</Text>
-          {progress.caught.length === 3 && <Text style={styles.badge}>🏆 Lizard Hunt Champion</Text>}
+          {progress.champion && <Text style={styles.badge}>🏆 Lizard Hunt Champion</Text>}
           {!ready && <Text style={styles.copy}>Loading your collection…</Text>}
             {ready && <View style={styles.settings}>
               <Text accessibilityRole="header" style={styles.badge}>Play your way</Text>
@@ -277,7 +309,7 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
             const found = progress.caught.includes(item.mascot)
             const expanded = selected === item.mascot
             return (
-              <Pressable key={item.mascot} accessibilityRole="button" accessibilityState={{ expanded }}
+              <View key={item.mascot}><Pressable accessibilityRole="button" accessibilityState={{ expanded }}
                 accessibilityLabel={`${item.mascot}, ${found ? 'collected' : 'waiting to be discovered'}`}
                 onPress={() => setSelected(expanded ? null : item.mascot)}
                 style={({ pressed }) => [styles.collectible, { borderColor: found ? item.accent : '#364D63' }, pressed && styles.pressed]}>
@@ -291,6 +323,9 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
                   {expanded && <Text style={styles.copy}>{item.story} Look in {item.place}.</Text>}
                 </View>
               </Pressable>
+              {expanded && ready && (found ? <Action secondary label={progress.buddy === item.mascot ? `${item.mascot} is your buddy` : `Make ${item.mascot} my buddy`} onPress={() => update({ ...progress, buddy: item.mascot })} /> :
+                <Action label={`Track ${item.mascot} in ${item.place}`} onPress={() => begin(item.mascot, progress.relaxed)} />)}
+              </View>
             )
           })}
           <Text style={styles.copy}>Your collection and play settings stay on this device.</Text>
@@ -330,21 +365,22 @@ export function LizardHunt({ artwork }: { artwork: (mascot: Mascot, peek?: boole
               {!!hint && <Text accessibilityLiveRegion="polite" style={styles.copy}>{hint}</Text>}
             </>}
             {round.phase === 'caught' && <>
-              <Celebration accent={scene.accent} calm={calm} finale={false}>{artwork(scene.mascot)}</Celebration>
-              <Text accessibilityRole="header" style={styles.heading}>You caught {scene.mascot}!</Text>
-              <Action label={`Find ${scenes[round.index + 1]?.mascot}`} onPress={next} />
+              <Celebration scene={scene} calm={calm} finale={false}>{artwork(scene.mascot)}</Celebration>
+              <Text accessibilityRole="header" style={styles.heading}>{scene.mascot}’s {scene.move}!</Text>
+              {single ? <Action label="Back to collection" onPress={() => setRound(null)} /> : <Action label={`Find ${scenes[round.index + 1]?.mascot}`} onPress={next} />}
             </>}
             {round.phase === 'won' && <>
-              <Celebration accent={scene.accent} calm={calm} finale>{artwork('Dragon')}</Celebration>
+              <Celebration scene={scene} calm={calm} finale>{artwork('Dragon')}</Celebration>
               <Text accessibilityRole="header" style={styles.heading}>🏆 Lizard Hunt Champion!</Text>
-              <Text style={styles.copy}>You caught Gecko, Iguana, and Dragon.</Text>
+              <Text style={styles.copy}>Dragon’s Ember Flight completes your trio.</Text>
               <Action label="Play again" onPress={start} />
               <Action label="Back to collection" onPress={() => setRound(null)} secondary />
             </>}
+            {(round.phase === 'caught' || round.phase === 'won') && <Action secondary label={progress.buddy === scene.mascot ? `${scene.mascot} is your buddy` : `Make ${scene.mascot} my buddy`} onPress={() => update({ ...progress, buddy: scene.mascot })} />}
             {round.phase === 'expired' && <>
               <Text accessibilityRole="header" style={styles.heading}>Time’s up!</Text>
               <Text style={styles.copy}>Your catches stay in your collection. Try again or switch to untimed play from your collection.</Text>
-              <Action label="Try again" onPress={start} />
+              <Action label="Try again" onPress={() => begin(single ? scene.mascot : 'challenge', progress.relaxed)} />
               <Action label="Back to collection" onPress={() => setRound(null)} secondary />
             </>}
           </LinearGradient>
