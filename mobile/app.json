@@ -7,8 +7,12 @@
     "userInterfaceStyle": "dark",
     "icon": "./assets/icon.png",
     "ios": {
+      "icon": "./assets/ios-icon.png",
       "bundleIdentifier": "com.braxybuns.washclub",
       "supportsTablet": false,
+      "infoPlist": {
+        "CFBundleDisplayName": "Braxy Buns"
+      },
       "config": {
         "usesNonExemptEncryption": false
       }
@@ -25,10 +29,22 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "permissions": [
+        "android.permission.VIBRATE"
       ]
     },
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "owner": "braxy-buns-car-wash-team",
     "extra": {
