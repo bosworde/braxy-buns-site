@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { ADMIN_EMAILS, authenticatedUser, MemberError } from '@/lib/member/server'
+import { authenticatedUser, MemberError } from '@/lib/member/server'
 import { preopening } from '@/lib/member/launch'
 
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -9,7 +9,9 @@ export async function POST(request: Request) {
     const { db, user, email } = await authenticatedUser(request)
     const input = await request.json().catch(() => null)
     if (input?.confirm !== 'DELETE') throw new MemberError('Confirm deletion before continuing.', 400)
-    if (!preopening() || ADMIN_EMAILS.includes(email)) {
+    // Staff email addresses retain the same right to delete their own customer account.
+    // authenticatedUser binds deletion to the verified bearer-token identity.
+    if (!preopening()) {
       throw new MemberError('Please contact Braxy Buns support to delete this account.', 409)
     }
     const { data: membership, error: lookupError } = await db.from('members').select('id').eq('email', email).limit(1)

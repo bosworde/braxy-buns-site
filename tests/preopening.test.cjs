@@ -35,7 +35,7 @@ test('pre-opening registration list requires administrator verification', async 
  assert.equal((await route.GET(new Request('https://example.com/api/admin/preopening'))).status,403);
 });
 
-test('account deletion requires verified ownership and protects staff and linked memberships', async () => {
+test('account deletion permits staff self-deletion, requires verified ownership, and protects linked memberships', async () => {
   const calls = [];
   let denied = false;
   let email = 'customer@example.com';
@@ -80,7 +80,8 @@ test('account deletion requires verified ownership and protects staff and linked
   denied = false;
   assert.equal((await remove('')).status, 400);
   email = 'staff@example.com';
-  assert.equal((await remove()).status, 409);
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual(calls.splice(0), [['revoke', 'demo-token', 'global'], ['delete', 'verified-user']]);
   email = 'customer@example.com';
   members = [{ id: 'existing-membership' }];
   assert.equal((await remove()).status, 409);
