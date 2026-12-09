@@ -8,7 +8,8 @@ import { LinearGradient } from 'expo-linear-gradient'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import type { Session } from '@supabase/supabase-js'
 import { plans, rewardLevels } from '../lib/member/model'
-import { auth, memberRequest, origin } from './client'
+import { createAccountAuth, memberRequest, origin } from './client'
+import { accountAgeDecision } from './account-age'
 import { BuddyMove, LizardHunt, loadHuntProgress, scenes, type Mascot } from './LizardHunt'
 
 const tabs = ['Home', 'Clubs', 'Garage', 'Rewards', 'Hunt', 'Account'] as const
@@ -111,6 +112,12 @@ function message(error: unknown) {
 }
 
 function WashClub() {
+  const [auth, setAuth] = useState<ReturnType<typeof createAccountAuth>>(null)
+  const [ageDecision, setAgeDecision] = useState<'adult' | 'guest' | null>(null)
+  const [birthMonth, setBirthMonth] = useState('')
+  const [birthDay, setBirthDay] = useState('')
+  const [birthYear, setBirthYear] = useState('')
+  const [ageError, setAgeError] = useState('')
   const screenOpacity = useRef(new Animated.Value(1)).current
   const [reduceMotion, setReduceMotion] = useState(true)
   const [hunt, setHunt] = useState<Awaited<ReturnType<typeof loadHuntProgress>> | null>(null)
@@ -126,7 +133,7 @@ function WashClub() {
   const [preferencesRetry, setPreferencesRetry] = useState(0)
   const [tab, setTab] = useState<Tab>('Home')
   const [session, setSession] = useState<Session | null>(null)
-  const [initializing, setInitializing] = useState(Boolean(auth))
+  const [initializing, setInitializing] = useState(false)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [profileReady, setProfileReady] = useState(false)
   const [profileError, setProfileError] = useState('')
@@ -209,7 +216,7 @@ function WashClub() {
       appState.remove()
       auth?.stopAutoRefresh()
     }
-  }, [])
+  }, [auth])
 
   useEffect(() => {
     setProfileError('')
@@ -389,6 +396,31 @@ function WashClub() {
   }
 
   function form() {
+    if (ageDecision === 'guest') return <Card>
+      <Text accessibilityRole="header" style={styles.cardTitle}>Keep exploring</Text>
+      <Text style={styles.body}>You can enjoy Lizard Hunt without an account. Your collection stays on this device.</Text>
+      <Button label="Play Lizard Hunt" onPress={() => navigate('Hunt')} />
+    </Card>
+    if (!ageDecision) return <Card>
+      <Text accessibilityRole="header" style={styles.cardTitle}>Date of birth</Text>
+      <Text style={styles.body}>Enter your date of birth to continue. It is checked only on this device and is not saved or sent to us.</Text>
+      <TextInput accessibilityLabel="Birth month" placeholder="Month (MM)" placeholderTextColor="#8FA8B9" style={styles.input} keyboardType="number-pad" value={birthMonth} maxLength={2} onChangeText={setBirthMonth} />
+      <TextInput accessibilityLabel="Birth day" placeholder="Day (DD)" placeholderTextColor="#8FA8B9" style={styles.input} keyboardType="number-pad" value={birthDay} maxLength={2} onChangeText={setBirthDay} />
+      <TextInput accessibilityLabel="Birth year" placeholder="Year (YYYY)" placeholderTextColor="#8FA8B9" style={styles.input} keyboardType="number-pad" value={birthYear} maxLength={4} onChangeText={setBirthYear} />
+      {ageError && <Text accessibilityRole="alert" style={styles.error}>{ageError}</Text>}
+      <Button label="Continue" onPress={() => {
+        const decision = accountAgeDecision(birthMonth, birthDay, birthYear)
+        if (!decision) { setAgeError('Enter a valid date of birth.'); return }
+        setBirthMonth(''); setBirthDay(''); setBirthYear(''); setAgeError('')
+        setAgeDecision(decision)
+        if (decision === 'adult') {
+          const accountAuth = createAccountAuth()
+          setInitializing(Boolean(accountAuth))
+          setAuth(accountAuth)
+        }
+      }} />
+      <Button label="Play without an account" secondary onPress={() => navigate('Hunt')} />
+    </Card>
     if (!auth) return <Text style={styles.body}>Account sign-in is unavailable in this build.</Text>
     if (initializing) return <ActivityIndicator color={cyan} />
     if (!userId) {
