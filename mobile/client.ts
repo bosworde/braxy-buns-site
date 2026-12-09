@@ -5,7 +5,8 @@ import { createClient } from '@supabase/supabase-js'
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL
 const key = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY
 export const origin = process.env.EXPO_PUBLIC_BRAXY_URL || 'https://www.braxybuns.com'
-export const auth = url && key ? createClient(url, key, {
+export function createAccountAuth() {
+  return url && key ? createClient(url, key, {
   auth: {
     storage: {
       getItem: name => SecureStore.getItemAsync(name),
@@ -16,7 +17,8 @@ export const auth = url && key ? createClient(url, key, {
     persistSession: true,
     detectSessionInUrl: false,
   },
-}).auth : null
+  }).auth : null
+}
 
 export async function memberRequest<T>(path: '/api/preopening' | '/api/account/delete' | '/api/account/preferences', token: string, method = 'GET', body?: unknown): Promise<T> {
   const controller = new AbortController()
